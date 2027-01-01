@@ -1,50 +1,49 @@
 import io
-import sys
 import tempfile
-import types
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 from PIL import Image
 
-from cat_printer import cli, protocol
+from cat_printer import cli, client, protocol
 
 from .helpers import decode_rows
 
 
-class FakeBTLEException(Exception):
-    pass
-
-
 class TestCli(unittest.TestCase):
     def setUp(self):
-        # No real Bluetooth in tests
-        self.btle = mock.MagicMock(BTLEException=FakeBTLEException)
-        self.peripheral = self.btle.Peripheral.return_value
-        sys.modules.pop('cat_printer.ble', None)
-        self.addCleanup(sys.modules.pop, 'cat_printer.ble', None)
-        fake = types.SimpleNamespace(btle=self.btle)
-        for patch in (mock.patch.dict(sys.modules, {'bluepy': fake}),
-                      mock.patch('time.sleep')):
-            patch.start()
+        # No real printing in tests
+        for name in ('send', 'disconnect'):
+            patch = mock.patch.object(client, name)
+            setattr(self, name, patch.start())
             self.addCleanup(patch.stop)
 
     def test_print_text(self):
         cli.main(['text', '-m', 'AA:BB', 'hello', 'world'])
-        self.btle.Peripheral.assert_called_once_with(deviceAddr='AA:BB')
-        sent = [c.args[1] for c in self.peripheral.writeCharacteristic.call_args_list]
-        self.assertEqual(sent[:2], protocol.handshake())
-        rows = decode_rows(b''.join(sent[2:]))
+        mac, job = self.send.call_args.args
+        self.assertEqual(mac, 'AA:BB')
+        rows = decode_rows(job)
         self.assertTrue(any(map(any, rows)))
-        self.assertEqual(b''.join(sent[2:]), protocol.encode_job(rows, text=True))
-        self.peripheral.disconnect.assert_called_once()
+        self.assertEqual(job, protocol.encode_job(rows, text=True))
+
+    def test_empty_last_line(self):
+        for lines in (['hello'], ['hello', '']):
+            cli.main(['text', '-m', 'AA:BB', *lines])
+        one, two = (len(decode_rows(c.args[1])) for c in self.send.call_args_list)
+        self.assertEqual(two, one * 2)
+
+    def test_no_margin(self):
+        cli.main(['text', '-m', 'AA:BB', '-n', 'hello'])
+        job = self.send.call_args.args[1]
+        self.assertEqual(job, protocol.encode_job(decode_rows(job), text=True,
+                                                  margin=False))
 
     def test_text_from_stdin(self):
         with mock.patch('sys.stdin', io.StringIO('hello\n')):
             cli.main(['text', '-m', 'AA:BB'])
-        self.peripheral.writeCharacteristic.assert_called()
+        self.send.assert_called_once()
 
     def test_image_preview_does_not_print(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -53,10 +52,18 @@ class TestCli(unittest.TestCase):
             cli.main(['image', str(src), '-p', str(out)])
             with Image.open(out) as img:
                 self.assertEqual(img.size, (384, 192))
-        self.btle.Peripheral.assert_not_called()
+        self.send.assert_not_called()
+
+    def test_disconnect(self):
+        for connected in (True, False):
+            self.disconnect.return_value = connected
+            with redirect_stdout(io.StringIO()) as out:
+                cli.main(['disconnect', '-m', 'AA:BB'])
+            self.disconnect.assert_called_with('AA:BB')
+            self.assertEqual('not connected' in out.getvalue(), not connected)
 
     def test_errors(self):
-        self.btle.Peripheral.side_effect = FakeBTLEException('no device')
+        self.send.side_effect = client.PrinterError('no device')
         for argv in (['text', '-m', 'AA:BB', 'hello'],
                      ['text', '-m', 'AA:BB', ''],
                      ['image', '-m', 'AA:BB', 'missing.png']):

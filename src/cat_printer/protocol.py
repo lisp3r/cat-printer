@@ -74,8 +74,12 @@ def encode_line(row) -> bytes:
     return command(CMD_RLE_LINE, rle)
 
 
-def encode_job(rows, text: bool = False, energy: int = ENERGY) -> bytes:
-    """Build the complete print job from rows of dots."""
+def encode_job(rows, text: bool = False, energy: int = ENERGY,
+               margin: bool = True) -> bytes:
+    """Build the complete print job from rows of dots.
+
+    The margin is blank paper fed at the end, so that the print can be torn off.
+    """
     if not 0 < energy <= 0xFFFF:
         raise ValueError('energy must be in range 1..65535')
 
@@ -92,8 +96,7 @@ def encode_job(rows, text: bool = False, energy: int = ENERGY) -> bytes:
         command(CMD_SPEED, bytes([TEXT_SPEED if text else IMG_SPEED])),
         *map(encode_line, rows),
         final_speed,
-        feed_paper,
-        feed_paper,
+        *([feed_paper] * 2 if margin else []),
         final_speed,
         command(CMD_LATTICE, LATTICE_END),
         get_state,

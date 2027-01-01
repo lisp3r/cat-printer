@@ -23,6 +23,13 @@ class TestProtocol(unittest.TestCase):
         job = protocol.encode_job([bytes(384)], text=True)
         self.assertIn(bytes.fromhex('5178be0001000107ff'), job)
 
+    def test_no_margin(self):
+        feed = bytes.fromhex('5178a10002003000f9ff')
+        job = protocol.encode_job([bytes(384)], text=True)
+        self.assertEqual(job.count(feed), 2)
+        self.assertEqual(protocol.encode_job([bytes(384)], text=True, margin=False),
+                         job.replace(feed, b''))
+
     def test_wrong_input(self):
         with self.assertRaises(ValueError):
             protocol.encode_line(bytes(100))
